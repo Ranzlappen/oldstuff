@@ -282,6 +282,36 @@ async function lift(file, name, deps = []) {
   same(u32(18), u32(22), 'zip: compressed and uncompressed sizes match for a stored entry');
 }
 
+/* ══ The password gate: hash shape and cross-file consistency ════════════ */
+{
+  const gateSource = await readFile(join(ROOT, 'assets/js/gate.js'), 'utf8');
+  const smokeSource = await readFile(join(ROOT, 'tools/smoke.mjs'), 'utf8');
+
+  const hashMatch = gateSource.match(/var HASH = '([^']+)';/);
+  const keyMatch = gateSource.match(/var KEY = '([^']+)';/);
+  check(!!hashMatch, 'gate: HASH constant is present in gate.js');
+  check(!!keyMatch, 'gate: KEY constant is present in gate.js');
+
+  // Deliberately checks shape, never a specific value — the real passphrase
+  // must never appear in a committed file, this one included. A malformed
+  // hash (wrong length, stray whitespace, uppercase from a copy-paste) would
+  // make every correct guess fail silently in a browser, so this is the one
+  // thing worth asserting about it.
+  if (hashMatch) {
+    check(/^[0-9a-f]{64}$/.test(hashMatch[1]),
+      'gate: HASH is exactly 64 lowercase hex characters (one SHA-256 digest)');
+  }
+
+  // The lock-screen's localStorage key, and the key tools/smoke.mjs uses to
+  // pre-unlock a test context, must be the literal same string — the two
+  // files have no shared import to enforce that for them.
+  if (keyMatch) {
+    const keyLiteral = `'${keyMatch[1]}'`;
+    check(smokeSource.includes(keyLiteral),
+      'gate: tools/smoke.mjs pre-unlocks using the exact same localStorage key as gate.js');
+  }
+}
+
 /* ══ Report ═══════════════════════════════════════════════════════════════ */
 
 if (failures.length) {

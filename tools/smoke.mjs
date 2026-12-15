@@ -265,8 +265,22 @@ const browser = await chromium.launch(
 );
 let failures = 0;
 
+/**
+ * Every page now opens behind assets/js/gate.js. These tests exercise the
+ * pages' own behaviour, not the gate — gate.mjs-equivalent coverage lives in
+ * the dedicated block below — so each context here starts pre-unlocked via
+ * the same localStorage flag a real visitor gets after typing the passphrase
+ * once.
+ */
+function preUnlocked(context) {
+  return context.addInitScript(() => {
+    try { localStorage.setItem('old.ranzlappen:gate', '1'); } catch (err) { /* ignore */ }
+  });
+}
+
 for (const page of PAGES) {
   const context = await browser.newContext();
+  await preUnlocked(context);
   const tab = await context.newPage();
   const problems = [];
 
@@ -316,6 +330,7 @@ for (const page of PAGES) {
    over a BroadcastChannel — which is exactly the "two players" case. */
 {
   const context = await browser.newContext();
+  await preUnlocked(context);
   const problems = [];
   const a = await context.newPage();
   const b = await context.newPage();
@@ -405,6 +420,111 @@ for (const page of PAGES) {
   }
 
   await context.close();
+}
+
+/* ── The password gate itself ──────────────────────────────────────────────
+   Deliberately never types the real passphrase here: that string lives only
+   as a SHA-256 hash in gate.js, and a committed test typing it in cleartext
+   would undo the point of hashing it. Instead this exercises every DOM path
+   gate.js takes — locked-by-default, a wrong guess, and the already-unlocked
+   fast path (which is the same code a correct guess hands off to once the
+   hash matches) — plus the noindex/robots signals that pair with it. */
+{
+  const problems = [];
+
+  // A fresh visitor: the overlay must show and the real page must not.
+  {
+    const context = await browser.newContext();
+    const tab = await context.newPage();
+    try {
+      await tab.goto(base + '/', { waitUntil: 'load' });
+      if (await tab.locator('.old-gate').count() !== 1) {
+        problems.push('locked: no password overlay shown to a fresh visitor');
+      }
+      if (await tab.locator('#main').isVisible()) {
+        problems.push('locked: real page content is visible before unlocking');
+      }
+      const unlockedAlready = await tab.evaluate(
+        () => localStorage.getItem('old.ranzlappen:gate'));
+      if (unlockedAlready) problems.push('locked: localStorage flag set before any attempt');
+
+      // A wrong guess must be rejected and must not unlock anything.
+      await tab.fill('#old-gate-input', 'definitely not it');
+      await tab.click('#old-gate-form button[type="submit"]');
+      await tab.waitForSelector('#old-gate-error:not(:empty)', { timeout: 10000 });
+      if (!/wrong/i.test(await tab.textContent('#old-gate-error'))) {
+        problems.push('locked: wrong-passphrase message missing');
+      }
+      if (await tab.locator('#main').isVisible()) {
+        problems.push('locked: content became visible after a wrong guess');
+      }
+    } catch (err) {
+      problems.push(`locked-state: ${err.message}`);
+    }
+    await context.close();
+  }
+
+  // An already-unlocked visitor (the state a correct guess leaves behind):
+  // no overlay, real content visible immediately, and a working Lock button.
+  {
+    const context = await browser.newContext();
+    const tab = await context.newPage();
+    try {
+      // Seed localStorage from a real page load, then reload to pick it up
+      // as any returning visitor would. Deliberately not preUnlocked(), whose
+      // addInitScript would re-run on the Lock button's own reload below and
+      // silently put the flag straight back, defeating that half of the test.
+      await tab.goto(base + '/', { waitUntil: 'load' });
+      await tab.evaluate(() => localStorage.setItem('old.ranzlappen:gate', '1'));
+      await tab.reload({ waitUntil: 'load' });
+
+      if (await tab.locator('.old-gate').count() !== 0) {
+        problems.push('unlocked: overlay shown even though already unlocked');
+      }
+      if (!(await tab.locator('#main').isVisible())) {
+        problems.push('unlocked: real content not visible when already unlocked');
+      }
+      if (await tab.locator('#old-gate-lock').count() !== 1) {
+        problems.push('unlocked: no Lock button offered');
+      }
+
+      // The Lock button calls location.reload() — wait for that navigation's
+      // own load event rather than racing it with a plain click + selector
+      // wait, which can query a frame that's mid-teardown.
+      await Promise.all([
+        tab.waitForEvent('load', { timeout: 10000 }),
+        tab.click('#old-gate-lock')
+      ]);
+      await tab.waitForSelector('.old-gate', { timeout: 10000 });
+      const stillSet = await tab.evaluate(
+        () => localStorage.getItem('old.ranzlappen:gate'));
+      if (stillSet) problems.push('lock button: did not clear the unlock flag');
+    } catch (err) {
+      problems.push(`lock-button: ${err.message}`);
+    }
+    await context.close();
+  }
+
+  // The signals meant to keep real search engines and crawlers out.
+  {
+    const response = await fetch(base + '/robots.txt');
+    const text = await response.text();
+    if (!/^Disallow:\s*\/\s*$/m.test(text)) {
+      problems.push('robots.txt does not disallow everything');
+    }
+    const homeHtml = await (await fetch(base + '/')).text();
+    if (!/<meta name="robots" content="[^"]*noindex/.test(homeHtml)) {
+      problems.push('homepage is missing a noindex meta tag');
+    }
+  }
+
+  if (problems.length) {
+    failures++;
+    console.log('FAIL  password gate');
+    for (const problem of problems) console.log(`        ${problem}`);
+  } else {
+    console.log('ok    password gate');
+  }
 }
 
 await browser.close();

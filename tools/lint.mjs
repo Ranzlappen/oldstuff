@@ -5,6 +5,9 @@
  *   2. every same-origin href/src in an .html file resolves to a real file
  *   3. no PHP is left behind, and no credentials from the original hosting
  *      made it into the repo
+ *   4. every page loads assets/js/gate.js as the very first thing in <head>
+ *      (the whole-site password gate), so a new project page can't ship
+ *      ungated by accident
  *
  * There is no bundler here, so a typo'd path is a 404 nobody sees until a
  * visitor hits it — worth failing the build over.
@@ -89,6 +92,20 @@ for (const file of files) {
 const php = files.filter((f) => extname(f) === '.php');
 if (php.length) problems.push(`PHP files must not be deployed: ${php.map(rel).join(', ')}`);
 
+/* ── 4. The password gate is present on every page, loaded first ─────── */
+
+// gate.js hides <html> synchronously before anything else parses, so a
+// locked visitor never sees a flash of real content. That only holds if it
+// is the very first script — right after the charset meta — on every page.
+const GATE_FIRST = /<meta charset="utf-8">\s*\n<script src="\/assets\/js\/gate\.js"><\/script>/;
+
+for (const file of htmlFiles) {
+  const html = await readFile(file, 'utf8');
+  if (!GATE_FIRST.test(html)) {
+    problems.push(`${rel(file)}: missing the password gate, or it isn't the first thing in <head>`);
+  }
+}
+
 /* ── Report ──────────────────────────────────────────────────────────── */
 
 if (problems.length) {
@@ -96,4 +113,4 @@ if (problems.length) {
   console.log(`\n${problems.length} problem(s)`);
   process.exit(1);
 }
-console.log(`ok    ${scripts.length} scripts parse, ${htmlFiles.length} pages have no dead local links, no leaked credentials`);
+console.log(`ok    ${scripts.length} scripts parse, ${htmlFiles.length} pages have no dead local links, no leaked credentials, all gated`);
