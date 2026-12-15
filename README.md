@@ -4,7 +4,8 @@ An archive of the projects that ran on the original
 [ranzlappen.com](https://ranzlappen.com) before it became a Jekyll blog —
 rebuilt so they still work on GitHub Pages.
 
-**Live at <https://old.ranzlappen.com>.**
+**Live at <https://old.ranzlappen.com>.** Password-protected — see
+[Access](#access) below.
 
 ## What this is
 
@@ -37,6 +38,31 @@ converted, and what was wrong with it.
 | [Skat](projects/skat/) | `Skat/` | MySQL polling → cross-tab |
 | [Game Lobby](projects/lobby/) | `Project9/` | MySQL sessions → cross-tab |
 
+## Access
+
+Every page sits behind a passphrase prompt (`assets/js/gate.js`). **This is
+not real security** — GitHub Pages serves every file verbatim to anyone who
+requests it, and the gate only runs *after* the real page has already reached
+the browser. Viewing source, fetching a URL directly, or just opening dev
+tools and running `localStorage.setItem('old.ranzlappen:gate','1')` bypasses
+it completely. It exists to keep the archive off search results and out of
+casual stumbling — nothing more. A `robots.txt` disallowing everything and a
+`noindex` meta tag on every page back that up for well-behaved crawlers, but
+neither stops a crawler that ignores them (this repo's own
+[search-crawler](https://github.com/Ranzlappen/website/tree/main/search-crawler)
+does — see that repo for whether `old.ranzlappen.com` is still seeded there).
+
+The passphrase is never committed in the clear, only its SHA-256 hex digest,
+as the `HASH` constant in `assets/js/gate.js`. To change it:
+
+```bash
+node -e "console.log(require('crypto').createHash('sha256').update('new passphrase here').digest('hex'))"
+```
+
+and paste the result in for `HASH`. Unlocking sets a flag in `localStorage`,
+so a visitor who enters it once isn't asked again on that device; a "🔒 Lock"
+button in the bottom-left corner clears the flag and re-locks.
+
 ## Layout
 
 ```
@@ -44,10 +70,12 @@ index.html            the archive hub
 about.html            how the conversion works, for visitors
 CNAME                 old.ranzlappen.com
 .nojekyll             serve files verbatim; GitHub's Jekyll pass is off
+robots.txt            disallow everything (pairs with the gate — see Access)
 assets/
   css/old.css         shared theme, matching ranzlappen.com's palette
   css/hub.css         the landing page
   css/tabletop.css    the shared playing surface (Rommé, Skat, Siedler)
+  js/gate.js          the whole-site passphrase prompt — see Access
   js/chrome.js        header, footer, toasts, small DOM helpers
   js/store.js         localStorage records + IndexedDB blobs
   js/table.js         cross-tab shared state, and card helpers
@@ -73,9 +101,9 @@ Individually:
 
 | Command | What it checks |
 |---|---|
-| `npm run lint` | Every script parses, every local link resolves, no credentials from the original hosting have crept back in, no PHP in the deployed tree. Node builtins only — no install needed. |
+| `npm run lint` | Every script parses, every local link resolves, no credentials from the original hosting have crept back in, no PHP in the deployed tree, and every page loads `gate.js` first in `<head>`. Node builtins only — no install needed. |
 | `npm run test:logic` | The ported algorithms: the dice cube's rotation composition, the GW2 input parser, the 3D packer's invariants (fuzzed over 300 random inputs), the Minecraft argument validator, and the ZIP writer's CRC-32 and header layout. |
-| `npm run smoke` | Loads every page in headless Chromium, exercises its main control, and fails on any console error or broken asset. Includes a two-tab check that a move in one game tab reaches the other. |
+| `npm run smoke` | Loads every page in headless Chromium (pre-unlocking the gate first, so these test each page's own behaviour), exercises its main control, and fails on any console error or broken asset. Includes a two-tab check that a move in one game tab reaches the other, and a dedicated check of the gate itself (locked by default, a wrong guess rejected, the already-unlocked and Lock-button paths) — without ever typing the real passphrase into a committed test. |
 
 The smoke tests need a browser: `npx playwright install chromium`. In a sandbox
 that already has one, point `PLAYWRIGHT_CHROMIUM_PATH` at the binary.
@@ -83,14 +111,18 @@ that already has one, point `PLAYWRIGHT_CHROMIUM_PATH` at the binary.
 ### Adding a project
 
 1. `projects/<slug>/index.html`, plus its own CSS and JS beside it.
-2. Load `/assets/css/old.css` and `/assets/js/chrome.js`; pass
+2. `<head>` must open with, in this order: `<meta charset="utf-8">`, then
+   `<script src="/assets/js/gate.js"></script>` (the passphrase gate —
+   `tools/lint.mjs` fails the build if it's missing or not first), then
+   `<meta name="robots" content="noindex,nofollow,noarchive,nosnippet">`.
+3. Load `/assets/css/old.css` and `/assets/js/chrome.js`; pass
    `data-project="Name"` on the chrome script tag for the header breadcrumb.
    Add `data-no-chrome` to `<body>` for an app-shaped page with its own bar.
-3. Add a card to `index.html` with `data-tags` (`game`, `tool`, `ported`) so
+4. Add a card to `index.html` with `data-tags` (`game`, `tool`, `ported`) so
    the hub's filter picks it up.
-4. Write a `NOTES.md`: what the original was, how the backend was replaced,
+5. Write a `NOTES.md`: what the original was, how the backend was replaced,
    and anything that was broken.
-5. Add it to `PAGES` in `tools/smoke.mjs`.
+6. Add it to `PAGES` in `tools/smoke.mjs`.
 
 ### Conventions
 
@@ -105,6 +137,9 @@ that already has one, point `PLAYWRIGHT_CHROMIUM_PATH` at the binary.
 - **Be honest in the notes.** Several of these had real bugs and real security
   holes. They are recorded rather than quietly fixed, because that is the
   interesting part of an archive.
+- **Never commit the real passphrase.** Only its SHA-256 hash belongs in
+  `assets/js/gate.js`; tests and docs reference it by what it does, never by
+  value — see [Access](#access).
 
 ## Deployment
 
